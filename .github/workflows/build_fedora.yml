@@ -1,0 +1,192 @@
+name: Build Fedora RPM Release
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: 'Upstream release tag to build (empty = latest upstream release, HEAD = current fork branch)'
+        required: false
+        default: ''
+        type: string
+      fedora_version:
+        description: 'Fedora version for container build and RPM dist tag'
+        required: false
+        default: '45'
+        type: string
+      force:
+        description: 'Rebuild and overwrite an existing release tag'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: build-fedora-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check Upstream Release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      should_build: ${{ steps.resolve.outputs.should_build }}
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
+      upstream_mode: ${{ steps.resolve.outputs.upstream_mode }}
+      fedora_version: ${{ steps.resolve.outputs.fedora_version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve target release tag
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.upstream_tag }}
+          FEDORA_VERSION: ${{ inputs.fedora_version || '45' }}
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          if [ "$INPUT_TAG" = "HEAD" ]; then
+            tag="$(sed -nE 's/.*tagName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' lib/constants.dart | head -n1)"
+            mode="head"
+          elif [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+            mode="tag"
+          else
+            tag="$(curl -fsSL --retry 3 https://api.github.com/repos/Notsfsssf/pixez-flutter/releases/latest | jq -er '.tag_name')"
+            mode="tag"
+          fi
+
+          if [ -z "$tag" ]; then
+            echo "Failed to resolve target release tag." >&2
+            exit 1
+          fi
+
+          should_build="true"
+          if [ "$FORCE" != "true" ] && gh release view "$tag" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release $tag already exists in ${{ github.repository }}; skipping build."
+            should_build="false"
+          fi
+
+          echo "should_build=${should_build}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "upstream_mode=${mode}" >> "$GITHUB_OUTPUT"
+          echo "fedora_version=${FEDORA_VERSION}" >> "$GITHUB_OUTPUT"
+
+  build_fedora:
+    name: Build & Sign Fedora RPM
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-24.04
+    container:
+      image: registry.fedoraproject.org/fedora:${{ needs.check.outputs.fedora_version }}
+    permissions:
+      contents: write
+    steps:
+      - name: Install Fedora build and signing dependencies
+        run: |
+          dnf install -y \
+            git curl jq tar xz unzip which findutils gawk sed \
+            clang lld cmake ninja-build pkgconf-pkg-config \
+            gtk3-devel webkit2gtk4.1-devel \
+            rpm-build rpm-sign gnupg2 patchelf gh
+
+      - name: Install Rust stable toolchain
+        run: |
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Checkout fork repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Sync upstream release tag with fork Linux patches
+        env:
+          RELEASE_TAG: ${{ needs.check.outputs.release_tag }}
+          UPSTREAM_MODE: ${{ needs.check.outputs.upstream_mode }}
+        run: |
+          git config --global --add safe.directory '*'
+          if [ "$UPSTREAM_MODE" = "tag" ]; then
+            git remote add upstream https://github.com/Notsfsssf/pixez-flutter.git || true
+            git fetch upstream "refs/tags/${RELEASE_TAG}:refs/tags/upstream-${RELEASE_TAG}"
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git merge --no-edit "refs/tags/upstream-${RELEASE_TAG}"
+          fi
+
+      - name: Install pinned Flutter SDK
+        run: |
+          flutter_ver="$(sed -nE 's/^flutter[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' mise.toml | head -n1)"
+          curl -fsSL --retry 3 https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json -o /tmp/flutter_releases.json
+          read -r archive sha256 < <(jq -er --arg v "$flutter_ver" '.releases[] | select(.version == $v and .channel == "stable" and (.dart_sdk_arch == "x64" or .dart_sdk_arch == null)) | [.archive, .sha256] | @tsv' /tmp/flutter_releases.json)
+          curl -fL --retry 3 "https://storage.googleapis.com/flutter_infra_release/releases/${archive}" -o /tmp/flutter.tar.xz
+          printf '%s  %s\n' "$sha256" /tmp/flutter.tar.xz | sha256sum --check --status
+          tar -xf /tmp/flutter.tar.xz -C /opt
+          rm -f /tmp/flutter.tar.xz /tmp/flutter_releases.json
+          git config --global --add safe.directory /opt/flutter
+          echo "/opt/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: Restore dependencies and generate code
+        run: |
+          flutter pub get --no-example --enforce-lockfile
+          (
+            cd plugins/rhttp/rhttp
+            flutter pub get
+            dart run build_runner build --delete-conflicting-outputs
+          )
+          dart run build_runner build --delete-conflicting-outputs
+
+      - name: Build Linux release bundle
+        env:
+          RELEASE_TAG: ${{ needs.check.outputs.release_tag }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          build_number="$(git rev-list --count HEAD)"
+          flutter build linux \
+            --release \
+            --no-pub \
+            --build-name="$version" \
+            --build-number="$build_number"
+
+      - name: Package and GPG-sign Fedora RPM
+        env:
+          RELEASE_TAG: ${{ needs.check.outputs.release_tag }}
+          FEDORA_VERSION: ${{ needs.check.outputs.fedora_version }}
+          RPM_GPG_PRIVATE_KEY: ${{ secrets.RPM_GPG_PRIVATE_KEY }}
+          RPM_GPG_PASSPHRASE: ${{ secrets.RPM_GPG_PASSPHRASE }}
+        run: |
+          if [ -z "$RPM_GPG_PRIVATE_KEY" ]; then
+            echo "Missing secret RPM_GPG_PRIVATE_KEY; configure it in repository secrets." >&2
+            exit 1
+          fi
+          version="${RELEASE_TAG#v}"
+          PIXEZ_VERSION="$version" FEDORA_VERSION="$FEDORA_VERSION" linux/packaging/build_rpm.sh
+
+          mkdir -p dist
+          rpm_file="build/linux/pixez-${version}-1.fc${FEDORA_VERSION}.x86_64.rpm"
+          cp "$rpm_file" dist/
+          cp build/linux/RPM-GPG-KEY-pixez.asc dist/
+          (
+            cd dist
+            sha256sum "$(basename "$rpm_file")" RPM-GPG-KEY-pixez.asc > SHA256SUMS
+          )
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.check.outputs.release_tag }}
+          FEDORA_VERSION: ${{ needs.check.outputs.fedora_version }}
+        run: |
+          notes="Fedora ${FEDORA_VERSION} x86_64 signed RPM build for PixEz ${RELEASE_TAG} (built from upstream ${RELEASE_TAG} with Linux Fluent UI and native window fixes)."
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/* \
+              --title "PixEz ${RELEASE_TAG} (Fedora ${FEDORA_VERSION})" \
+              --notes "$notes" \
+              --latest
+          fi
