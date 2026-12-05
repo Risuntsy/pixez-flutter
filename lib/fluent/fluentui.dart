@@ -25,13 +25,17 @@ initFluent(List<String> args) async {
   await windowManager.ensureInitialized();
   await windowManager.waitUntilReadyToShow(
     WindowOptions(
-      titleBarStyle: TitleBarStyle.hidden,
+      titleBarStyle: Platform.isLinux
+          ? TitleBarStyle.normal
+          : TitleBarStyle.hidden,
       center: true,
       skipTaskbar: false,
       minimumSize: const Size(350, 600),
     ),
     () async {
-      await Window.initialize();
+      if (!Platform.isLinux) {
+        await Window.initialize();
+      }
       if (Platform.isWindows) {
         Window.hideWindowControls();
       }
@@ -114,10 +118,21 @@ Widget buildFluentUI(BuildContext context) {
             glowFactor: is10footScreen(context) ? 2.0 : 0.0,
           );
 
+          final useTransparentBackdrop =
+              !Platform.isLinux &&
+              _effect != null &&
+              _effect != WindowEffect.disabled;
+
           if (userSetting.themeInitState != 1) {
+            final loadingTheme = isDark
+                ? FluentThemeData.dark()
+                : FluentThemeData.light();
             return FluentTheme(
-              data: isDark ? FluentThemeData.dark() : FluentThemeData.light(),
-              child: Container(child: Center(child: ProgressRing())),
+              data: loadingTheme,
+              child: ColoredBox(
+                color: loadingTheme.micaBackgroundColor,
+                child: const Center(child: ProgressRing()),
+              ),
             );
           }
 
@@ -140,6 +155,15 @@ Widget buildFluentUI(BuildContext context) {
             title: 'PixEz',
             builder: (context, child) {
               child = botToastBuilder(context, child);
+              if (!useTransparentBackdrop) {
+                final fluentTheme = FluentTheme.of(context);
+                final backdropColor = userSetting.isAMOLED
+                    ? (fluentTheme.brightness == Brightness.dark
+                          ? Colors.black
+                          : Colors.white)
+                    : fluentTheme.micaBackgroundColor;
+                child = ColoredBox(color: backdropColor, child: child);
+              }
               return Directionality(
                 textDirection: TextDirection.ltr,
                 child: child,
@@ -152,10 +176,12 @@ Widget buildFluentUI(BuildContext context) {
               scaffoldBackgroundColor: userSetting.isAMOLED
                   ? Colors.white
                   : null,
-              micaBackgroundColor: Colors.transparent,
+              micaBackgroundColor: useTransparentBackdrop
+                  ? Colors.transparent
+                  : null,
               cardColor: lightColorScheme.surfaceContainer,
               focusTheme: focusTheme,
-              navigationPaneTheme: _effect != WindowEffect.disabled
+              navigationPaneTheme: useTransparentBackdrop
                   ? NavigationPaneThemeData(
                       highlightColor: lightColorScheme.primary,
                       backgroundColor: Colors.transparent,
@@ -168,10 +194,12 @@ Widget buildFluentUI(BuildContext context) {
               scaffoldBackgroundColor: userSetting.isAMOLED
                   ? Colors.black
                   : null,
-              micaBackgroundColor: Colors.transparent,
+              micaBackgroundColor: useTransparentBackdrop
+                  ? Colors.transparent
+                  : null,
               cardColor: darkColorScheme.surfaceContainer,
               focusTheme: focusTheme,
-              navigationPaneTheme: _effect != WindowEffect.disabled
+              navigationPaneTheme: useTransparentBackdrop
                   ? NavigationPaneThemeData(
                       highlightColor: darkColorScheme.primary,
                       backgroundColor: Colors.transparent,

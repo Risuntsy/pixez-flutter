@@ -53,6 +53,11 @@ static void my_application_activate(GApplication* application) {
     }
   }
 #endif
+  const gchar* current_desktop = g_getenv("XDG_CURRENT_DESKTOP");
+  if (current_desktop != nullptr &&
+      g_strstr_len(current_desktop, -1, "GNOME") == nullptr) {
+    use_header_bar = FALSE;
+  }
   if (use_header_bar) {
     GtkHeaderBar* header_bar = GTK_HEADER_BAR(gtk_header_bar_new());
     gtk_widget_show(GTK_WIDGET(header_bar));

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -148,6 +150,14 @@ class _NavigationFrameworkState extends State<NavigationFramework>
   }
 
   Widget _buildTitleBar(BuildContext context) {
+    if (Platform.isLinux) {
+      return TitleBar(
+        title: _navigatorKey.currentState?.currentTitle ?? widget.defaultTitle,
+        onBackRequested: _onGoBackPress,
+        isBackButtonEnabled: _navigatorKey.currentState?.canGoBack ?? false,
+      );
+    }
+
     const captionWidth = 138.0;
     final view = NavigationView.dataOf(context);
     final navigationButtonWidth =

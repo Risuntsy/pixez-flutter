@@ -42,6 +42,7 @@ class _GuidePageState extends State<GuidePage> {
                   Animation<double> secondaryAnimation,
                 ) {
                   return SharedAxisTransition(
+                    fillColor: Colors.transparent,
                     child: child,
                     animation: animation,
                     secondaryAnimation: secondaryAnimation,
