@@ -8,6 +8,7 @@ on:
 jobs:
   build:
     name: Build Linux
+    if: github.repository == 'Notsfsssf/pixez-flutter'
     runs-on: ubuntu-24.04
     steps:
       - name: 签出仓库

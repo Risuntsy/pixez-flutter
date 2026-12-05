@@ -8,6 +8,7 @@ on:
 jobs:
   build:
     name: Build Windows
+    if: github.repository == 'Notsfsssf/pixez-flutter'
     runs-on: windows-2022
     outputs:
       binary-artifact: ${{ steps.binary-artifact.outputs.artifact-url }}
