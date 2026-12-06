@@ -111,7 +111,7 @@ jobs:
           git config --global --add safe.directory '*'
           if [ "$UPSTREAM_MODE" = "tag" ]; then
             git remote add upstream https://github.com/Notsfsssf/pixez-flutter.git || true
-            git fetch upstream "refs/tags/${RELEASE_TAG}:refs/tags/upstream-${RELEASE_TAG}"
+            git fetch --no-tags upstream "refs/tags/${RELEASE_TAG}:refs/tags/upstream-${RELEASE_TAG}"
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
             git merge --no-edit "refs/tags/upstream-${RELEASE_TAG}"
@@ -186,6 +186,7 @@ jobs:
             gh release upload "$RELEASE_TAG" dist/* --clobber
           else
             gh release create "$RELEASE_TAG" dist/* \
+              --target "$GITHUB_SHA" \
               --title "PixEz ${RELEASE_TAG} (Fedora ${FEDORA_VERSION})" \
               --notes "$notes" \
               --latest
