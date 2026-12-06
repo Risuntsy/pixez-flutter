@@ -1,0 +1,87 @@
+name: Sync Upstream Release
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: 'Upstream release tag to sync (empty = latest upstream release)'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Open Upstream Sync PR
+    if: github.repository != 'Notsfsssf/pixez-flutter'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      UPSTREAM_REPO: Notsfsssf/pixez-flutter
+      BASE_BRANCH: ${{ github.event.repository.default_branch }}
+      GH_REPO: ${{ github.repository }}
+      # SYNC_TOKEN is a fine-grained PAT (Contents, Pull requests, Workflows: read and write).
+      # GITHUB_TOKEN cannot push upstream commits that touch .github/workflows.
+      GH_TOKEN: ${{ secrets.SYNC_TOKEN || github.token }}
+    steps:
+      - name: Checkout fork default branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
+
+      - name: Push upstream release to sync branch
+        id: sync
+        env:
+          INPUT_TAG: ${{ inputs.upstream_tag }}
+        run: |
+          tag="${INPUT_TAG:-$(gh api "repos/${UPSTREAM_REPO}/releases/latest" --jq '.tag_name')}"
+          if [ -z "$tag" ]; then
+            echo "Failed to resolve upstream release tag." >&2
+            exit 1
+          fi
+
+          git fetch --no-tags "https://github.com/${UPSTREAM_REPO}.git" "refs/tags/${tag}"
+          commit="$(git rev-parse 'FETCH_HEAD^{commit}')"
+          branch="sync/upstream-${tag}"
+
+          if git merge-base --is-ancestor "$commit" HEAD; then
+            echo "${BASE_BRANCH} already contains upstream ${tag}; nothing to sync."
+            exit 0
+          fi
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "Branch ${branch} already exists; review its PR or delete the branch to re-sync."
+            exit 0
+          fi
+
+          git push origin "${commit}:refs/heads/${branch}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "branch=${branch}" >> "$GITHUB_OUTPUT"
+
+      - name: Open sync pull request
+        if: steps.sync.outputs.branch != ''
+        env:
+          TAG: ${{ steps.sync.outputs.tag }}
+          BRANCH: ${{ steps.sync.outputs.branch }}
+        run: |
+          body="$(cat <<EOF
+          同步上游 Release [${TAG}](https://github.com/${UPSTREAM_REPO}/releases/tag/${TAG})。分支 \`${BRANCH}\` 就是上游 \`${TAG}\` 的提交本身，不含任何改动。
+
+          1. 无冲突时检查 diff 后，用 Create a merge commit 合并，不要用 Squash 或 Rebase，否则上游历史丢失，下次同步会重复。
+          2. 有冲突时在本地解决：\`git fetch origin && git switch ${BASE_BRANCH} && git merge origin/${BRANCH}\`，解决后推送 ${BASE_BRANCH}，本 PR 会自动标记为已合并。
+          3. 合并后打发布 tag 触发 Fedora RPM 构建：\`git tag ${TAG}-1 && git push origin ${TAG}-1\`。
+          EOF
+          )"
+          gh pr create \
+            --base "$BASE_BRANCH" \
+            --head "$BRANCH" \
+            --title "chore: sync upstream ${TAG}" \
+            --body "$body"
